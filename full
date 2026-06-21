@@ -1,0 +1,1027 @@
+from datetime import date
+import uuid
+from enum import Enum
+from typing import Optional, List
+import re
+from flask import Flask, request, jsonify
+from dataclasses import dataclass
+import json
+
+app = Flask(__name__)
+
+# Временное хранилище данных
+clients_db = {}  # {client_id: client_object}
+trainers_db = {}  # {trainer_id: trainer_object}
+
+class ValidationError(Exception):
+    """Исключение для ошибок валидации"""
+    def __init__(self, message, status_code=400):
+        self.message = message
+        self.status_code = status_code
+        super().__init__(message)
+
+class Client:
+    def __init__(self, id: uuid.UUID = None, surname: str = None, name: str = None, patronymic: Optional[str] = None, birthday: date = 0, phone: str = None, email: str = None, is_active: bool = True, trainer_id: uuid.UUID = 0, trainer: 'Trainer' = None):
+
+        self.__id = id if id is not None else uuid.uuid4()
+        self.__surname = surname
+        self.__name = name
+        self.__patronymic = patronymic
+        self.__birthday = birthday
+        self.__phone = phone
+        self.__email = email
+        self.__is_active = is_active
+        self.__trainer_id = trainer_id
+        self.__trainer = trainer
+
+    @property
+    def id(self):
+        return self.__id
+
+    @property
+    def surname(self):
+        return self.__surname
+
+    @property
+    def name(self):
+        return self.__name
+
+    @property
+    def patronymic(self) -> Optional[str]:
+        return self.__patronymic
+
+    @property
+    def birthday(self):
+        return self.__birthday
+
+    @property
+    def phone(self):
+        return self.__phone
+
+    @property
+    def email(self):
+        return self.__email
+
+    @property
+    def is_active(self):
+        return self.__is_active
+
+    @property
+    def trainer_id(self):
+        return self.__trainer_id
+
+    @property
+    def trainer(self):
+        return self.__trainer
+
+    @surname.setter
+    def surname(self, value: str):
+        if not value:
+            raise ValidationError("Фамилия не может быть пустой")
+        if not isinstance(value, str):
+            raise ValidationError("Фамилия должна быть строкой")
+        if len(value) < 2:
+            raise ValidationError("Фамилия должна содержать минимум 2 символа")
+        if len(value) > 20:
+            raise ValidationError("Фамилия не может быть длиннее 20 символов")
+        if not value.replace('-', '').replace(' ', '').isalpha():
+            raise ValidationError("Фамилия должна содержать только буквы, дефис и пробел")
+        if not value[0].isupper():
+            raise ValidationError("Фамилия должна начинаться с заглавной буквы")
+        self.__surname = value.strip().title()
+
+    @name.setter
+    def name(self, value: str):
+        if not value:
+            raise ValidationError("Имя не может быть пустым")
+        if not isinstance(value, str):
+            raise ValidationError("Имя должно быть строкой")
+        if len(value) < 2:
+            raise ValidationError("Имя должно содержать минимум 2 символа")
+        if len(value) > 15:
+            raise ValidationError("Имя не может быть длиннее 15 символов")
+        if not value.replace('-', '').isalpha():
+            raise ValidationError("Имя должно содержать только буквы и дефис")
+        if not value[0].isupper():
+            raise ValidationError("Имя должно начинаться с заглавной буквы")
+        self.__name = value.strip().title()
+
+    @patronymic.setter
+    def patronymic(self, value: Optional[str]):
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValidationError("Отчество должно быть строкой")
+            if value and len(value) < 2:
+                raise ValidationError("Отчество должно содержать минимум 2 символа")
+            if value and len(value) > 30:
+                raise ValidationError("Отчество не может быть длиннее 30 символов")
+            if value and not value.replace('-', '').isalpha():
+                raise ValidationError("Отчество должно содержать только буквы и дефис")
+            if value and not value[0].isupper():
+                raise ValidationError("Отчество должно начинаться с заглавной буквы")
+            self.__patronymic = value.strip().title()
+        else:
+            self.__patronymic = None
+
+    @birthday.setter
+    def birthday(self, value: date):
+        if not isinstance(value, date):
+            raise ValidationError("Дата рождения должна быть объектом date")
+        
+        today = date.today()
+        
+        if value > today:
+            raise ValidationError("Дата рождения не может быть в будущем")
+        
+        age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
+        if age < 8:
+            raise ValidationError(f"Возраст должен быть не менее 8 лет (текущий возраст: {age} лет)")
+        
+        if age > 120:
+            raise ValidationError(f"Некорректная дата рождения (возраст: {age} лет)")
+        
+        self.__birthday = value
+
+    @phone.setter
+    def phone(self, value: str):
+        if not value:
+            raise ValidationError("Номер телефона не может быть пустым")
+        if not isinstance(value, str):
+            raise ValidationError("Номер телефона должен быть строкой")
+
+        pattern = r'^(\+7|8)\s*\(?\d{3}\)?\s*\d{3}[-\s]?\d{2}[-\s]?\d{2}$'
+        
+        if not re.match(pattern, value):
+            raise ValidationError("Неправильно указан номер телефона. Формат: +7(XXX)XXX-XX-XX или 8(XXX)XXX-XX-XX")
+        
+        digits = re.sub(r'\D', '', value)
+        self.__phone = value
+
+    @email.setter
+    def email(self, value: str):
+        if not value:
+            raise ValidationError("Email не может быть пустым")
+        if not isinstance(value, str):
+            raise ValidationError("Email должен быть строкой")
+
+        pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+        
+        if not re.match(pattern, value):
+            raise ValidationError("Некорректный формат email")
+        
+        self.__email = value.strip().lower()
+
+    @is_active.setter
+    def is_active(self, value: bool):
+        if not isinstance(value, bool):
+            raise ValidationError("is_active должен быть bool")
+        self.__is_active = value
+
+    @trainer_id.setter
+    def trainer_id(self, value: uuid.UUID):
+
+        pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        
+        if value != 0:
+            if not isinstance(value, uuid.UUID):
+                raise ValidationError("trainer_id должен быть UUID")
+
+            if not re.match(pattern, str(value), re.IGNORECASE):
+                raise ValidationError("Некорректный формат UUID")
+        
+        self.__trainer_id = value
+
+    @trainer.setter
+    def trainer(self, value: 'Trainer'):
+        if value is not None and not isinstance(value, Trainer):
+            raise ValidationError("trainer должен быть экземпляром Trainer")
+        self.__trainer = value
+
+    def to_dict(self, detailed=False):
+        """Преобразует объект в словарь для JSON"""
+        data = {
+            "id": str(self.__id),
+            "surname": self.__surname,
+            "name": self.__name,
+            "patronymic": self.__patronymic,
+            "birthday": self.__birthday.isoformat() if self.__birthday else None,
+            "phone": self.__phone,
+            "email": self.__email,
+            "is_active": self.__is_active,
+            "trainer_id": str(self.__trainer_id) if self.__trainer_id != 0 else 0
+        }
+        
+        if detailed and self.__trainer:
+            data["trainer"] = {
+                "id": str(self.__trainer.id),
+                "surname": self.__trainer.surname,
+                "name": self.__trainer.name,
+                "patronymic": self.__trainer.patronymic,
+                "phone": self.__trainer.phone,
+                "status": self.__trainer.status.value if self.__trainer.status else None
+            }
+        
+        return data
+
+
+class TrainerStatus(Enum):
+    WORKING = "working"
+    ON_LEAVE = "on_leave"
+    NOT_WORKING = "not_working"
+
+
+class Trainer:
+    def __init__(self, id: uuid.UUID = None, surname: str = None, name: str = None, patronymic: Optional[str] = None, phone: str = None, status: TrainerStatus = TrainerStatus.WORKING, clients: List['Client'] = None):
+        self.__id = id if id is not None else uuid.uuid4()
+        self.__surname = surname
+        self.__name = name
+        self.__patronymic = patronymic
+        self.__phone = phone
+        self.__status = status
+        self.__clients = clients if clients is not None else []
+
+    @property
+    def id(self):
+        return self.__id
+
+    @property
+    def surname(self):
+        return self.__surname
+
+    @property
+    def name(self):
+        return self.__name
+
+    @property
+    def patronymic(self) -> Optional[str]:
+        return self.__patronymic
+
+    @property
+    def phone(self):
+        return self.__phone
+
+    @property
+    def status(self):
+        return self.__status
+
+    @property
+    def clients(self):
+        return self.__clients
+
+
+    @surname.setter
+    def surname(self, value: str):
+        if not value:
+            raise ValidationError("Фамилия не может быть пустой")
+        if not isinstance(value, str):
+            raise ValidationError("Фамилия должна быть строкой")
+        if len(value) < 2:
+            raise ValidationError("Фамилия должна содержать минимум 2 символа")
+        if len(value) > 20:
+            raise ValidationError("Фамилия не может быть длиннее 20 символов")
+        if not value.replace('-', '').replace(' ', '').isalpha():
+            raise ValidationError("Фамилия должна содержать только буквы, дефис и пробел")
+        if not value[0].isupper():
+            raise ValidationError("Фамилия должна начинаться с заглавной буквы")
+        self.__surname = value.strip().title()
+
+    @name.setter
+    def name(self, value: str):
+        if not value:
+            raise ValidationError("Имя не может быть пустым")
+        if not isinstance(value, str):
+            raise ValidationError("Имя должно быть строкой")
+        if len(value) < 2:
+            raise ValidationError("Имя должно содержать минимум 2 символа")
+        if len(value) > 15:
+            raise ValidationError("Имя не может быть длиннее 15 символов")
+        if not value.replace('-', '').isalpha():
+            raise ValidationError("Имя должно содержать только буквы и дефис")
+        if not value[0].isupper():
+            raise ValidationError("Имя должно начинаться с заглавной буквы")
+        self.__name = value.strip().title()
+
+    @patronymic.setter
+    def patronymic(self, value: Optional[str]):
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValidationError("Отчество должно быть строкой")
+            if value and len(value) < 2:
+                raise ValidationError("Отчество должно содержать минимум 2 символа")
+            if value and len(value) > 30:
+                raise ValidationError("Отчество не может быть длиннее 30 символов")
+            if value and not value.replace('-', '').isalpha():
+                raise ValidationError("Отчество должно содержать только буквы и дефис")
+            if value and not value[0].isupper():
+                raise ValidationError("Отчество должно начинаться с заглавной буквы")
+            self.__patronymic = value.strip().title()
+        else:
+            self.__patronymic = None
+
+    @phone.setter
+    def phone(self, value: str):
+        if not value:
+            raise ValidationError("Номер телефона не может быть пустым")
+        if not isinstance(value, str):
+            raise ValidationError("Номер телефона должен быть строкой")
+        
+
+        pattern = r'^(\+7|8)\s*\(?\d{3}\)?\s*\d{3}[-\s]?\d{2}[-\s]?\d{2}$'
+        
+        if not re.match(pattern, value):
+            raise ValidationError("Неправильно указан номер телефона. Формат: +7(XXX)XXX-XX-XX или 8(XXX)XXX-XX-XX")
+        
+        self.__phone = value
+
+    @status.setter
+    def status(self, value: TrainerStatus):
+        if not isinstance(value, TrainerStatus):
+            raise ValidationError(f"Статус должен быть TrainerStatus, получен {type(value)}")
+        self.__status = value
+
+    @clients.setter
+    def clients(self, value: List['Client']):
+        if not isinstance(value, list):
+            raise ValidationError("clients должен быть списком")
+        for client in value:
+            if not isinstance(client, Client):
+                raise ValidationError("Все элементы списка должны быть экземплярами Client")
+        self.__clients = value
+
+    def to_dict(self, detailed=False):
+        """Преобразует объект в словарь для JSON"""
+        data = {
+            "id": str(self.__id),
+            "surname": self.__surname,
+            "name": self.__name,
+            "patronymic": self.__patronymic,
+            "phone": self.__phone,
+            "status": self.__status.value if self.__status else None
+        }
+        
+        if detailed:
+            clients_list = []
+            for client in self.__clients:
+                clients_list.append({
+                    "id": str(client.id),
+                    "surname": client.surname,
+                    "name": client.name,
+                    "phone": client.phone,
+                    "email": client.email,
+                    "is_active": client.is_active
+                })
+            data["clients"] = clients_list
+            data["clients_count"] = len(clients_list)
+        
+        return data
+
+
+# ============= ОБРАБОТЧИКИ ОШИБОК =============
+
+@app.errorhandler(ValidationError)
+def handle_validation_error(error):
+    """Обработчик ошибок валидации"""
+    response = jsonify({
+        "error": "Validation Error",
+        "message": error.message,
+        "status_code": error.status_code
+    })
+    response.status_code = error.status_code
+    return response
+
+
+# ============= МЕТОДЫ ДЛЯ КЛИЕНТОВ =============
+
+@app.route('/api/clients', methods=['POST'])
+def create_client_api():
+    """Создание клиента"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            raise ValidationError("Отсутствуют данные в запросе")
+
+        client = Client()
+
+        if 'surname' in data:
+            client.surname = data['surname']
+        
+        if 'name' in data:
+            client.name = data['name']
+        
+        if 'patronymic' in data:
+            client.patronymic = data['patronymic']
+        
+        if 'birthday' in data:
+            try:
+                birthday_parts = data['birthday'].split('-')
+                birthday = date(int(birthday_parts[0]), int(birthday_parts[1]), int(birthday_parts[2]))
+                client.birthday = birthday
+            except (ValueError, KeyError, IndexError):
+                raise ValidationError("Некорректный формат даты рождения. Используйте YYYY-MM-DD")
+        
+        if 'phone' in data:
+            client.phone = data['phone']
+        
+        if 'email' in data:
+            client.email = data['email']
+        
+        if 'is_active' in data:
+            client.is_active = data['is_active']
+        
+        if 'trainer_id' in data:
+            try:
+                if data['trainer_id'] != 0:
+                    client.trainer_id = uuid.UUID(data['trainer_id'])
+                else:
+                    client.trainer_id = 0
+            except ValueError:
+                raise ValidationError("Некорректный формат trainer_id")
+
+        # Сохраняем в хранилище
+        clients_db[str(client.id)] = client
+
+        return jsonify({
+            "status": "success",
+            "message": "Клиент успешно создан",
+            "data": client.to_dict()
+        }), 201
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/clients', methods=['GET'])
+def get_all_clients():
+    """Получение списка всех клиентов"""
+    try:
+        clients_list = []
+        for client_id, client in clients_db.items():
+            clients_list.append(client.to_dict())
+        
+        return jsonify({
+            "status": "success",
+            "count": len(clients_list),
+            "data": clients_list
+        }), 200
+        
+    except Exception as e:
+        raise ValidationError(f"Ошибка при получении списка клиентов: {str(e)}")
+
+
+@app.route('/api/clients/<client_id>', methods=['GET'])
+def get_client_api(client_id):
+    """Краткая информация о клиенте"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, client_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID клиента")
+        
+        client = clients_db.get(client_id)
+        
+        if not client:
+            raise ValidationError(f"Клиент с ID {client_id} не найден", 404)
+
+        return jsonify({
+            "status": "success",
+            "data": client.to_dict()
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/clients/<client_id>/detail', methods=['GET'])
+def get_client_detail(client_id):
+    """Подробная информация о клиенте с данными тренера"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, client_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID клиента")
+        
+        client = clients_db.get(client_id)
+        
+        if not client:
+            raise ValidationError(f"Клиент с ID {client_id} не найден", 404)
+
+        return jsonify({
+            "status": "success",
+            "data": client.to_dict(detailed=True)
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/clients/<client_id>', methods=['PUT'])
+def update_client_api(client_id):
+    """Обновление данных клиента"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, client_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID клиента")
+        
+        client = clients_db.get(client_id)
+        
+        if not client:
+            raise ValidationError(f"Клиент с ID {client_id} не найден", 404)
+        
+        data = request.get_json()
+        
+        if not data:
+            raise ValidationError("Отсутствуют данные в запросе")
+        
+        if 'surname' in data:
+            client.surname = data['surname']
+        
+        if 'name' in data:
+            client.name = data['name']
+        
+        if 'patronymic' in data:
+            client.patronymic = data['patronymic']
+        
+        if 'birthday' in data:
+            try:
+                birthday_parts = data['birthday'].split('-')
+                birthday = date(int(birthday_parts[0]), int(birthday_parts[1]), int(birthday_parts[2]))
+                client.birthday = birthday
+            except (ValueError, KeyError, IndexError):
+                raise ValidationError("Некорректный формат даты рождения. Используйте YYYY-MM-DD")
+        
+        if 'phone' in data:
+            client.phone = data['phone']
+        
+        if 'email' in data:
+            client.email = data['email']
+        
+        if 'is_active' in data:
+            client.is_active = data['is_active']
+        
+        if 'trainer_id' in data:
+            try:
+                if data['trainer_id'] != 0:
+                    client.trainer_id = uuid.UUID(data['trainer_id'])
+                else:
+                    client.trainer_id = 0
+            except ValueError:
+                raise ValidationError("Некорректный формат trainer_id")
+        
+        # Сохраняем обновления
+        clients_db[client_id] = client
+        
+        return jsonify({
+            "status": "success",
+            "message": f"Клиент с ID {client_id} успешно обновлен",
+            "data": client.to_dict()
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/clients/<client_id>/status', methods=['PATCH'])
+def change_client_status(client_id):
+    """Активация/деактивация клиента"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, client_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID клиента")
+        
+        client = clients_db.get(client_id)
+        
+        if not client:
+            raise ValidationError(f"Клиент с ID {client_id} не найден", 404)
+        
+        data = request.get_json()
+        
+        if not data:
+            raise ValidationError("Отсутствуют данные в запросе")
+        
+        if 'is_active' not in data:
+            raise ValidationError("Поле 'is_active' обязательно")
+        
+        if not isinstance(data['is_active'], bool):
+            raise ValidationError("is_active должен быть bool")
+        
+        client.is_active = data['is_active']
+        clients_db[client_id] = client
+        
+        status_text = "активирован" if data['is_active'] else "деактивирован"
+        
+        return jsonify({
+            "status": "success",
+            "message": f"Клиент {status_text}",
+            "data": client.to_dict()
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/clients/<client_id>/trainer/<trainer_id>', methods=['POST'])
+def assign_trainer_to_client(client_id, trainer_id):
+    """Назначить тренера клиенту"""
+    try:
+        # Проверяем формат ID клиента
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, client_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID клиента")
+        
+        if not re.match(uuid_pattern, trainer_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID тренера")
+        
+        # Ищем клиента и тренера
+        client = clients_db.get(client_id)
+        trainer = trainers_db.get(trainer_id)
+        
+        if not client:
+            raise ValidationError(f"Клиент с ID {client_id} не найден", 404)
+        
+        if not trainer:
+            raise ValidationError(f"Тренер с ID {trainer_id} не найден", 404)
+        
+        # Проверяем, не назначен ли уже этот тренер
+        if str(client.trainer_id) == trainer_id:
+            return jsonify({
+                "status": "warning",
+                "message": f"Клиенту уже назначен этот тренер",
+                "data": client.to_dict(detailed=True)
+            }), 200
+        
+        # Проверяем, есть ли у клиента другой тренер
+        old_trainer_id = client.trainer_id
+        if old_trainer_id != 0:
+            # Удаляем клиента из списка старого тренера
+            old_trainer = trainers_db.get(str(old_trainer_id))
+            if old_trainer:
+                old_trainer.clients = [c for c in old_trainer.clients if str(c.id) != client_id]
+                trainers_db[str(old_trainer_id)] = old_trainer
+        
+        # Назначаем нового тренера
+        client.trainer = trainer
+        client.trainer_id = trainer.id
+        
+        # Добавляем клиента в список клиентов тренера
+        if client not in trainer.clients:
+            trainer.clients.append(client)
+        
+        # Сохраняем изменения
+        clients_db[client_id] = client
+        trainers_db[trainer_id] = trainer
+        
+        return jsonify({
+            "status": "success",
+            "message": f"Клиенту {client.surname} {client.name} назначен тренер {trainer.surname} {trainer.name}",
+            "data": client.to_dict(detailed=True)
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+# ============= МЕТОДЫ ДЛЯ ТРЕНЕРОВ =============
+
+@app.route('/api/trainers', methods=['POST'])
+def create_trainer_api():
+    """Создание тренера"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            raise ValidationError("Отсутствуют данные в запросе")
+
+        trainer = Trainer()
+
+        if 'surname' in data:
+            trainer.surname = data['surname']
+        
+        if 'name' in data:
+            trainer.name = data['name']
+        
+        if 'patronymic' in data:
+            trainer.patronymic = data['patronymic']
+        
+        if 'phone' in data:
+            trainer.phone = data['phone']
+        
+        if 'status' in data:
+            try:
+                status_map = {
+                    "working": TrainerStatus.WORKING,
+                    "on_leave": TrainerStatus.ON_LEAVE,
+                    "not_working": TrainerStatus.NOT_WORKING
+                }
+                if data['status'].lower() in status_map:
+                    trainer.status = status_map[data['status'].lower()]
+                else:
+                    raise ValidationError("Некорректный статус. Доступные: working, on_leave, not_working")
+            except AttributeError:
+                raise ValidationError("Статус должен быть строкой")
+
+        # Сохраняем в хранилище
+        trainers_db[str(trainer.id)] = trainer
+
+        return jsonify({
+            "status": "success",
+            "message": "Тренер успешно создан",
+            "data": trainer.to_dict()
+        }), 201
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/trainers', methods=['GET'])
+def get_all_trainers():
+    """Получение списка всех тренеров"""
+    try:
+        trainers_list = []
+        for trainer_id, trainer in trainers_db.items():
+            trainers_list.append(trainer.to_dict())
+        
+        return jsonify({
+            "status": "success",
+            "count": len(trainers_list),
+            "data": trainers_list
+        }), 200
+        
+    except Exception as e:
+        raise ValidationError(f"Ошибка при получении списка тренеров: {str(e)}")
+
+
+@app.route('/api/trainers/<trainer_id>/detail', methods=['GET'])
+def get_trainer_detail(trainer_id):
+    """Подробная информация о тренере со списком клиентов"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, trainer_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID тренера")
+        
+        trainer = trainers_db.get(trainer_id)
+        
+        if not trainer:
+            raise ValidationError(f"Тренер с ID {trainer_id} не найден", 404)
+
+        return jsonify({
+            "status": "success",
+            "data": trainer.to_dict(detailed=True)
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/trainers/<trainer_id>', methods=['PUT'])
+def update_trainer_api(trainer_id):
+    """Обновление данных тренера"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, trainer_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID тренера")
+        
+        trainer = trainers_db.get(trainer_id)
+        
+        if not trainer:
+            raise ValidationError(f"Тренер с ID {trainer_id} не найден", 404)
+        
+        data = request.get_json()
+        
+        if not data:
+            raise ValidationError("Отсутствуют данные в запросе")
+        
+        if 'surname' in data:
+            trainer.surname = data['surname']
+        
+        if 'name' in data:
+            trainer.name = data['name']
+        
+        if 'patronymic' in data:
+            trainer.patronymic = data['patronymic']
+        
+        if 'phone' in data:
+            trainer.phone = data['phone']
+        
+        trainers_db[trainer_id] = trainer
+        
+        return jsonify({
+            "status": "success",
+            "message": f"Тренер с ID {trainer_id} успешно обновлен",
+            "data": trainer.to_dict()
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+@app.route('/api/trainers/<trainer_id>/status', methods=['PATCH'])
+def change_trainer_status(trainer_id):
+    """Изменение статуса тренера"""
+    try:
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        if not re.match(uuid_pattern, trainer_id, re.IGNORECASE):
+            raise ValidationError("Некорректный формат ID тренера")
+        
+        trainer = trainers_db.get(trainer_id)
+        
+        if not trainer:
+            raise ValidationError(f"Тренер с ID {trainer_id} не найден", 404)
+        
+        data = request.get_json()
+        
+        if not data:
+            raise ValidationError("Отсутствуют данные в запросе")
+        
+        if 'status' not in data:
+            raise ValidationError("Поле 'status' обязательно")
+        
+        try:
+            status_map = {
+                "working": TrainerStatus.WORKING,
+                "on_leave": TrainerStatus.ON_LEAVE,
+                "not_working": TrainerStatus.NOT_WORKING
+            }
+            if data['status'].lower() in status_map:
+                trainer.status = status_map[data['status'].lower()]
+            else:
+                raise ValidationError("Некорректный статус. Доступные: working, on_leave, not_working")
+        except AttributeError:
+            raise ValidationError("Статус должен быть строкой")
+        
+        trainers_db[trainer_id] = trainer
+        
+        status_text = {
+            "working": "работает",
+            "on_leave": "в отпуске",
+            "not_working": "не работает"
+        }.get(data['status'].lower(), data['status'])
+        
+        return jsonify({
+            "status": "success",
+            "message": f"Статус тренера изменен на '{status_text}'",
+            "data": trainer.to_dict()
+        }), 200
+        
+    except ValidationError as e:
+        raise e
+    except Exception as e:
+        raise ValidationError(f"Внутренняя ошибка сервера: {str(e)}")
+
+
+# ============= ЗАПУСК ПРИЛОЖЕНИЯ =============
+@app.route('/')
+def home():
+    """Главная страница с информацией о API"""
+    return jsonify({
+        "name": "API управления клиентами и тренерами",
+        "version": "1.0.0",
+        "status": "running",
+        "server": "http://127.0.0.1:9090",
+        "endpoints": {
+            "clients": {
+                "create": {
+                    "method": "POST",
+                    "url": "/api/clients",
+                    "description": "Создать нового клиента"
+                },
+                "list": {
+                    "method": "GET",
+                    "url": "/api/clients",
+                    "description": "Получить список всех клиентов"
+                },
+                "get": {
+                    "method": "GET",
+                    "url": "/api/clients/{id}",
+                    "description": "Получить краткую информацию о клиенте"
+                },
+                "detail": {
+                    "method": "GET",
+                    "url": "/api/clients/{id}/detail",
+                    "description": "Получить подробную информацию о клиенте с тренером"
+                },
+                "update": {
+                    "method": "PUT",
+                    "url": "/api/clients/{id}",
+                    "description": "Обновить данные клиента"
+                },
+                "status": {
+                    "method": "PATCH",
+                    "url": "/api/clients/{id}/status",
+                    "description": "Активировать/деактивировать клиента"
+                },
+                "assign_trainer": {
+                    "method": "POST",
+                    "url": "/api/clients/{clientId}/trainer/{trainerId}",
+                    "description": "Назначить тренера клиенту"
+                }
+            },
+            "trainers": {
+                "create": {
+                    "method": "POST",
+                    "url": "/api/trainers",
+                    "description": "Создать нового тренера"
+                },
+                "list": {
+                    "method": "GET",
+                    "url": "/api/trainers",
+                    "description": "Получить список всех тренеров"
+                },
+                "detail": {
+                    "method": "GET",
+                    "url": "/api/trainers/{id}/detail",
+                    "description": "Получить подробную информацию о тренере со списком клиентов"
+                },
+                "update": {
+                    "method": "PUT",
+                    "url": "/api/trainers/{id}",
+                    "description": "Обновить данные тренера"
+                },
+                "status": {
+                    "method": "PATCH",
+                    "url": "/api/trainers/{id}/status",
+                    "description": "Изменить статус тренера"
+                }
+            }
+        },
+        "test_data": {
+            "clients_count": len(clients_db),
+            "trainers_count": len(trainers_db),
+            "clients": [
+                {
+                    "id": str(client.id),
+                    "name": f"{client.surname} {client.name}"
+                } for client in clients_db.values()
+            ],
+            "trainers": [
+                {
+                    "id": str(trainer.id),
+                    "name": f"{trainer.surname} {trainer.name}"
+                } for trainer in trainers_db.values()
+            ]
+        }
+    })
+
+if __name__ == '__main__':
+    # Создаем тестовых клиентов
+    test_client1 = Client()
+    test_client1.surname = "Иванов"
+    test_client1.name = "Петр"
+    test_client1.phone = "+7(999)123-45-67"
+    test_client1.email = "petr@mail.ru"
+    clients_db[str(test_client1.id)] = test_client1
+    
+    test_client2 = Client()
+    test_client2.surname = "Смирнова"
+    test_client2.name = "Анна"
+    test_client2.phone = "+7(888)987-65-43"
+    test_client2.email = "anna@mail.ru"
+    clients_db[str(test_client2.id)] = test_client2
+    
+    # Создаем тестового тренера
+    test_trainer = Trainer()
+    test_trainer.surname = "Петрова"
+    test_trainer.name = "Елена"
+    test_trainer.phone = "+7(777)123-45-67"
+    test_trainer.status = TrainerStatus.WORKING
+    trainers_db[str(test_trainer.id)] = test_trainer
+    
+    print("=" * 60)
+    print("🚀 Сервер запущен на http://127.0.0.1:9090")
+    print(f"📊 Тестовых клиентов: {len(clients_db)}")
+    print(f"📊 Тестовых тренеров: {len(trainers_db)}")
+    print("=" * 60)
+    print("\n📋 Доступные эндпоинты:")
+    print("\n👤 КЛИЕНТЫ:")
+    print("  POST   /api/clients                          - Создать клиента")
+    print("  GET    /api/clients                          - Получить всех клиентов")
+    print("  GET    /api/clients/{id}                    - Краткая информация о клиенте")
+    print("  GET    /api/clients/{id}/detail             - Подробная информация о клиенте")
+    print("  PUT    /api/clients/{id}                    - Обновить данные клиента")
+    print("  PATCH  /api/clients/{id}/status             - Активировать/деактивировать клиента")
+    print("  POST   /api/clients/{clientId}/trainer/{trainerId} - Назначить тренера")
+    print("\n👨‍🏫 ТРЕНЕРЫ:")
+    print("  POST   /api/trainers                         - Создать тренера")
+    print("  GET    /api/trainers                         - Получить всех тренеров")
+    print("  GET    /api/trainers/{id}/detail            - Подробная информация о тренере")
+    print("  PUT    /api/trainers/{id}                   - Обновить данные тренера")
+    print("  PATCH  /api/trainers/{id}/status            - Изменить статус тренера")
+    print("=" * 60)
+    
+    app.run(debug=True, port=9090)
